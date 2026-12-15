@@ -52,7 +52,31 @@ tokenized_documents = [
 bm25 = BM25Okapi(tokenized_documents)
 
 
-# 6. Reciprocal Rank Fusion
+# 6. Vector Search
+def vector_search(query, k=3):
+
+    return vectorstore.similarity_search(
+        query,
+        k=k
+    )
+
+
+# 7. BM25 Search
+def bm25_search(query, k=3):
+
+    tokenized_query = query.lower().split()
+
+    scores = bm25.get_scores(tokenized_query)
+
+    top_indices = scores.argsort()[::-1][:k]
+
+    return [
+        all_docs[i]
+        for i in top_indices
+    ]
+
+
+# 8. Reciprocal Rank Fusion
 def reciprocal_rank_fusion(rankings, k=60):
 
     scores = {}
@@ -79,28 +103,12 @@ def reciprocal_rank_fusion(rankings, k=60):
     return [item["document"] for item in fused_results]
 
 
-# 7. Hybrid search function
+# 9. Hybrid Search
 def hybrid_search(query, k=3):
 
-    # Vector search
-    vector_results = vectorstore.similarity_search(
-        query,
-        k=k
-    )
+    vector_results = vector_search(query, k)
+    bm25_results = bm25_search(query, k)
 
-    # BM25 search
-    tokenized_query = query.lower().split()
-
-    bm25_scores = bm25.get_scores(tokenized_query)
-
-    top_indices = bm25_scores.argsort()[::-1][:k]
-
-    bm25_results = [
-        all_docs[i]
-        for i in top_indices
-    ]
-
-    # Combine both rankings using RRF
     fused_results = reciprocal_rank_fusion(
         [vector_results, bm25_results]
     )
@@ -108,19 +116,30 @@ def hybrid_search(query, k=3):
     return fused_results[:k]
 
 
-# 8. Test hybrid search
-query = "Explain how the financial transaction data was processed in the Raseed project."
+# 10. Compare all three methods
+query = "BrainCon 2026 research paper under review"
 
-results = hybrid_search(query, k=3)
+vector_results = vector_search(query)
+bm25_results = bm25_search(query)
+hybrid_results = hybrid_search(query)
 
 
-# 9. Display results
-print("\n========== HYBRID SEARCH RESULTS ==========")
+# 11. Display comparison
+def display_results(title, results):
 
-for i, doc in enumerate(results, start=1):
+    print(f"\n========== {title} ==========")
 
-    print(f"\n--- Result {i} ---")
-    print("Page:", doc.metadata.get("page_label"))
-    print("Content:", doc.page_content)
+    for i, doc in enumerate(results, start=1):
 
-print("\n===========================================")
+        print(f"\n--- Result {i} ---")
+        print("Page:", doc.metadata.get("page_label"))
+        print("Content:", doc.page_content[:300])
+
+    print("\n================================")
+
+
+display_results("VECTOR SEARCH", vector_results)
+
+display_results("BM25 SEARCH", bm25_results)
+
+display_results("HYBRID SEARCH", hybrid_results)
