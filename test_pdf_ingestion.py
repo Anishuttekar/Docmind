@@ -1,20 +1,21 @@
+
 import os
 from dotenv import load_dotenv
 
-from langchain_community.document_loaders import PyPDFLoader
+from document_processor import process_pdf
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_chroma import Chroma
 
 load_dotenv()
 
-# 1. Load PDF
+# 1. Process PDF using DocuMind's document processor
 file_path = r"C:\Users\Anish\Downloads\AnishUttekarResume (1).pdf"
 
-loader = PyPDFLoader(file_path)
-documents = loader.load()
+documents = process_pdf(file_path)
 
-print("PDF loaded successfully!")
+print("\nPDF processed successfully!")
+print("Total pages:", len(documents))
 
 # 2. Split PDF into chunks
 text_splitter = RecursiveCharacterTextSplitter(
@@ -32,7 +33,17 @@ embeddings = GoogleGenerativeAIEmbeddings(
     google_api_key=os.getenv("GEMINI_API_KEY")
 )
 
-# 4. Store chunks in ChromaDB
+# 4. Create a fresh ChromaDB collection
+vectorstore = Chroma(
+    collection_name="documind_resume",
+    embedding_function=embeddings,
+    persist_directory="./chroma_db"
+)
+
+# Remove previously stored chunks
+vectorstore.delete_collection()
+
+# Recreate collection and store new chunks
 vectorstore = Chroma.from_documents(
     documents=chunks,
     embedding=embeddings,
@@ -40,7 +51,8 @@ vectorstore = Chroma.from_documents(
     collection_name="documind_resume"
 )
 
-print("Resume stored in ChromaDB successfully!")
+
+print("\nResume stored in ChromaDB successfully!")
 
 # 5. Search the stored resume
 query = "What technologies were used in the Raseed project?"
