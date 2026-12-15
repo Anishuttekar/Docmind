@@ -6,19 +6,24 @@ from rank_bm25 import BM25Okapi
 from langchain_chroma import Chroma
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_core.documents import Document
+from sentence_transformers import CrossEncoder
 
 
 load_dotenv()
 
 
-# 1. Initialize Gemini embeddings
+# 1. Initialize the reranker model
+reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+
+
+# 2. Initialize Gemini embeddings
 embeddings = GoogleGenerativeAIEmbeddings(
     model="gemini-embedding-001",
     google_api_key=os.getenv("GEMINI_API_KEY")
 )
 
 
-# 2. Load existing ChromaDB collection
+# 3. Load existing ChromaDB collection
 vectorstore = Chroma(
     collection_name="documind_resume",
     embedding_function=embeddings,
@@ -26,14 +31,14 @@ vectorstore = Chroma(
 )
 
 
-# 3. Retrieve all stored document chunks
+# 4. Retrieve all stored document chunks
 data = vectorstore.get(include=["documents", "metadatas"])
 
 documents = data["documents"]
 metadatas = data["metadatas"]
 
 
-# 4. Convert chunks into LangChain Documents
+# 5. Convert chunks into LangChain Documents
 all_docs = [
     Document(
         page_content=documents[i],
@@ -43,7 +48,7 @@ all_docs = [
 ]
 
 
-# 5. Build BM25 index
+# 6. Build BM25 index
 tokenized_documents = [
     doc.page_content.lower().split()
     for doc in all_docs
@@ -52,7 +57,7 @@ tokenized_documents = [
 bm25 = BM25Okapi(tokenized_documents)
 
 
-# 6. Vector Search
+# 7. Vector Search
 def vector_search(query, k=3):
 
     return vectorstore.similarity_search(
@@ -61,7 +66,7 @@ def vector_search(query, k=3):
     )
 
 
-# 7. BM25 Search
+# 8. BM25 Search
 def bm25_search(query, k=3):
 
     tokenized_query = query.lower().split()
@@ -76,7 +81,7 @@ def bm25_search(query, k=3):
     ]
 
 
-# 8. Reciprocal Rank Fusion
+# 9. Reciprocal Rank Fusion
 def reciprocal_rank_fusion(rankings, k=60):
 
     scores = {}
@@ -103,7 +108,7 @@ def reciprocal_rank_fusion(rankings, k=60):
     return [item["document"] for item in fused_results]
 
 
-# 9. Hybrid Search
+# 10. Hybrid Search
 def hybrid_search(query, k=3):
 
     vector_results = vector_search(query, k)
@@ -116,30 +121,64 @@ def hybrid_search(query, k=3):
     return fused_results[:k]
 
 
-# 10. Compare all three methods
-query = "BrainCon 2026 research paper under review"
+# 11. Reranking
+def rerank_documents(query, documents, top_n=5):
 
-vector_results = vector_search(query)
-bm25_results = bm25_search(query)
-hybrid_results = hybrid_search(query)
+    if not documents:
+        return []
+
+    pairs = [
+        (query, doc.page_content)
+        for doc in documents
+    ]
+
+    scores = reranker.predict(pairs)
+
+    ranked_documents = sorted(
+        zip(scores, documents),
+        key=lambda x: x[0],
+        reverse=True
+    )
+
+    return [
+        doc
+        for score, doc in ranked_documents[:top_n]
+    ]
 
 
-# 11. Display comparison
-def display_results(title, results):
+# 12. Hybrid Search + Reranking
+def hybrid_rerank_search(query, retrieve_k=20, top_n=5):
 
-    print(f"\n========== {title} ==========")
+    # Retrieve candidates using hybrid search
+    candidates = hybrid_search(query, k=retrieve_k)
 
-    for i, doc in enumerate(results, start=1):
+    # Rerank retrieved candidates
+    ranked_documents = rerank_documents(
+        query,
+        candidates,
+        top_n=top_n
+    )
 
-        print(f"\n--- Result {i} ---")
+    return ranked_documents
+
+
+# 13. Test Hybrid Search + Reranking
+if __name__ == "__main__":
+
+    query = "How does Raseed process financial transaction data?"
+
+    reranked_results = hybrid_rerank_search(
+        query,
+        retrieve_k=20,
+        top_n=5
+    )
+
+    print("\n========== HYBRID + RERANKING RESULTS ==========")
+
+    for rank, doc in enumerate(reranked_results, start=1):
+
+        print(f"\nRank: {rank}")
         print("Page:", doc.metadata.get("page_label"))
         print("Content:", doc.page_content[:300])
 
-    print("\n================================")
-
-
-display_results("VECTOR SEARCH", vector_results)
-
-display_results("BM25 SEARCH", bm25_results)
-
-display_results("HYBRID SEARCH", hybrid_results)
+    print("\n================================================")
