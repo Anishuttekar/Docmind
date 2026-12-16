@@ -5,6 +5,7 @@ from pathlib import Path
 from pydantic import BaseModel
 import os
 import json
+import hashlib
 
 from dotenv import load_dotenv
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -133,6 +134,21 @@ async def upload_pdf(file: UploadFile = File(...)):
             detail="Uploaded file is empty"
         )
 
+    # Calculate SHA-256 hash of uploaded PDF
+    file_hash = hashlib.sha256(content).hexdigest()
+
+    # Check whether this PDF already exists in ChromaDB
+    existing_documents = vectorstore.get(
+        where={"file_hash": file_hash},
+        include=["metadatas"],
+    )
+
+    if existing_documents["ids"]:
+        raise HTTPException(
+            status_code=409,
+            detail="This PDF has already been uploaded."
+        )
+
     file_path.write_bytes(content)
 
     # Extract text using document processor
@@ -146,6 +162,10 @@ async def upload_pdf(file: UploadFile = File(...)):
 
     # Split extracted text into chunks
     chunks = text_splitter.split_documents(documents)
+
+    # Add file hash to every chunk's metadata
+    for chunk in chunks:
+        chunk.metadata["file_hash"] = file_hash
 
     if not chunks:
         raise HTTPException(
