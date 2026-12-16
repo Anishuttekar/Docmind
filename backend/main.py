@@ -1,0 +1,189 @@
+
+from fastapi import FastAPI, UploadFile, File, HTTPException
+from pathlib import Path
+from pydantic import BaseModel
+import os
+
+from dotenv import load_dotenv
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from langchain_chroma import Chroma
+
+from document_processor import process_pdf
+from rag_service import ask_question
+
+
+# ==========================================
+# 1. Initialize FastAPI
+# ==========================================
+
+app = FastAPI(
+    title="DocuMind API",
+    description="Production RAG Pipeline API",
+    version="1.0.0"
+)
+
+
+# ==========================================
+# 2. Create upload directory
+# ==========================================
+
+UPLOAD_DIR = Path("uploads")
+UPLOAD_DIR.mkdir(exist_ok=True)
+
+
+# ==========================================
+# 3. Load environment variables
+# ==========================================
+
+load_dotenv()
+
+api_key = os.getenv("GEMINI_API_KEY")
+
+if not api_key:
+    raise ValueError("GEMINI_API_KEY not found in .env file")
+
+
+# ==========================================
+# 4. Initialize Gemini embeddings
+# ==========================================
+
+embeddings = GoogleGenerativeAIEmbeddings(
+    model="gemini-embedding-001",
+    google_api_key=api_key
+)
+
+
+# ==========================================
+# 5. Initialize ChromaDB
+# ==========================================
+
+vectorstore = Chroma(
+    collection_name="documind_resume",
+    embedding_function=embeddings,
+    persist_directory="./chroma_db"
+)
+
+
+# ==========================================
+# 6. Initialize text splitter
+# ==========================================
+
+text_splitter = RecursiveCharacterTextSplitter(
+    chunk_size=800,
+    chunk_overlap=150
+)
+
+
+# ==========================================
+# 7. Question request model
+# ==========================================
+
+class QuestionRequest(BaseModel):
+    question: str
+
+
+# ==========================================
+# 8. Home endpoint
+# ==========================================
+
+@app.get("/")
+def home():
+    return {
+        "message": "Welcome to DocuMind API!",
+        "status": "running"
+    }
+
+
+# ==========================================
+# 9. Health check endpoint
+# ==========================================
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "healthy"
+    }
+
+
+# ==========================================
+# 10. PDF upload endpoint
+# ==========================================
+
+@app.post("/upload")
+async def upload_pdf(file: UploadFile = File(...)):
+
+    # Validate PDF filename
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF files are allowed"
+        )
+
+    # Save uploaded PDF
+    file_path = UPLOAD_DIR / Path(file.filename).name
+
+    content = await file.read()
+
+    if not content:
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file is empty"
+        )
+
+    file_path.write_bytes(content)
+
+    # Extract text using document processor
+    documents = process_pdf(str(file_path))
+
+    if not documents:
+        raise HTTPException(
+            status_code=400,
+            detail="No readable content found in PDF"
+        )
+
+    # Split extracted text into chunks
+    chunks = text_splitter.split_documents(documents)
+
+    if not chunks:
+        raise HTTPException(
+            status_code=400,
+            detail="No text chunks generated from PDF"
+        )
+
+    # Store chunks in ChromaDB
+    vectorstore.add_documents(chunks)
+
+    return {
+        "message": "PDF processed and stored successfully!",
+        "filename": file_path.name,
+        "total_pages": len(documents),
+        "total_chunks": len(chunks)
+    }
+
+
+# ==========================================
+# 11. Question-answering endpoint
+# ==========================================
+
+@app.post("/ask")
+def ask_document(request: QuestionRequest):
+
+    # Validate question
+    if not request.question.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Question cannot be empty"
+        )
+
+    try:
+        # Call the RAG service
+        result = ask_question(request.question)
+
+        return result
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error processing question: {str(e)}"
+        )

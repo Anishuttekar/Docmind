@@ -1,0 +1,99 @@
+
+import os
+from dotenv import load_dotenv
+
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_core.prompts import ChatPromptTemplate
+
+from hybrid import hybrid_rerank_search
+
+
+# Load environment variables
+load_dotenv()
+
+
+# Initialize Gemini LLM
+llm = ChatGoogleGenerativeAI(
+    model="gemini-3.5-flash-lite",
+    google_api_key=os.getenv("GEMINI_API_KEY")
+)
+
+
+# Create prompt template
+prompt = ChatPromptTemplate.from_template("""
+You are DocuMind, a document question-answering assistant.
+
+Answer the question using ONLY the provided context.
+
+If the answer is not available in the context,
+say that the information is not available in the document.
+
+Do not make up facts or use outside knowledge.
+
+Context:
+{context}
+
+Question:
+{question}
+
+Provide a clear and concise answer.
+""")
+
+
+def ask_question(question: str):
+
+    # 1. Retrieve relevant chunks using hybrid search and reranking
+    results = hybrid_rerank_search(
+        question,
+        retrieve_k=20,
+        top_n=5
+    )
+
+    # 2. Handle empty retrieval results
+    if not results:
+        return {
+            "question": question,
+            "answer": "The information is not available in the document.",
+            "sources": []
+        }
+
+    # 3. Combine retrieved text
+    context = "\n\n".join(
+        doc.page_content for doc in results
+    )
+
+    # 4. Generate prompt
+    formatted_prompt = prompt.format(
+        context=context,
+        question=question
+    )
+
+    # 5. Generate answer
+    response = llm.invoke(formatted_prompt)
+
+    # 6. Extract answer text
+    if isinstance(response.content, list):
+
+        answer = "\n".join(
+            block["text"]
+            for block in response.content
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+        )
+
+    else:
+        answer = str(response.content)
+
+    # 7. Collect source pages
+    source_pages = sorted(set(
+        doc.metadata.get("page_label")
+        for doc in results
+        if doc.metadata.get("page_label") is not None
+    ))
+
+    # 8. Return structured response
+    return {
+        "question": question,
+        "answer": answer,
+        "sources": [f"Page {page}" for page in source_pages]
+    }
