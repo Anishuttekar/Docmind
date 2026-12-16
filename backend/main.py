@@ -196,14 +196,23 @@ def delete_document(document_id: str):
             detail="Document not found"
         )
 
-    filename = metadatas[0].get("filename")
+    # Get the actual stored filename
+    stored_filename = metadatas[0].get("stored_filename")
 
+    # Backward compatibility for older documents
+    if not stored_filename:
+        stored_filename = metadatas[0].get("filename")
+
+    # Delete document chunks from ChromaDB
     vectorstore.delete(ids=chunk_ids)
 
+    # Delete physical PDF file
     deleted_file = False
 
-    if filename:
-        file_path = UPLOAD_DIR / Path(filename).name
+    if stored_filename:
+
+        safe_name = Path(stored_filename).name
+        file_path = UPLOAD_DIR / safe_name
 
         if file_path.exists():
             file_path.unlink()
@@ -250,8 +259,10 @@ async def upload_pdf(file: UploadFile = File(...)):
             detail="Invalid PDF file. Please upload a valid PDF."
         )
 
+    # Generate SHA-256 document ID
     file_hash = hashlib.sha256(content).hexdigest()
 
+    # Prevent duplicate uploads
     existing_documents = vectorstore.get(
         where={"file_hash": file_hash},
         include=["metadatas"]
@@ -263,6 +274,7 @@ async def upload_pdf(file: UploadFile = File(...)):
             detail="This PDF has already been uploaded."
         )
 
+    # Store PDF using hash-based filename
     safe_filename = f"{file_hash}.pdf"
     file_path = UPLOAD_DIR / safe_filename
 
@@ -270,6 +282,7 @@ async def upload_pdf(file: UploadFile = File(...)):
 
     try:
 
+        # Extract PDF content
         documents = process_pdf(str(file_path))
 
         if not documents:
@@ -278,6 +291,7 @@ async def upload_pdf(file: UploadFile = File(...)):
                 detail="No readable content found in PDF"
             )
 
+        # Split extracted text into chunks
         chunks = text_splitter.split_documents(documents)
 
         if not chunks:
@@ -286,10 +300,13 @@ async def upload_pdf(file: UploadFile = File(...)):
                 detail="No text chunks generated from PDF"
             )
 
+        # Attach document metadata
         for chunk in chunks:
             chunk.metadata["file_hash"] = file_hash
             chunk.metadata["filename"] = file.filename
+            chunk.metadata["stored_filename"] = safe_filename
 
+        # Store chunks in ChromaDB
         vectorstore.add_documents(chunks)
 
     except Exception:
