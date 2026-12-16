@@ -34,6 +34,9 @@ app = FastAPI(
 UPLOAD_DIR = Path("uploads")
 UPLOAD_DIR.mkdir(exist_ok=True)
 
+# Maximum PDF upload size: 10 MB
+MAX_FILE_SIZE = 10 * 1024 * 1024
+
 
 # ==========================================
 # 3. Load environment variables
@@ -127,6 +130,20 @@ async def upload_pdf(file: UploadFile = File(...)):
     file_path = UPLOAD_DIR / Path(file.filename).name
 
     content = await file.read()
+
+    # Check uploaded file size
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=413,
+            detail="File size exceeds the 10 MB limit."
+        )
+
+    # Check actual PDF file signature
+    if not content.startswith(b"%PDF-"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid PDF file. Please upload a valid PDF."
+        )
 
     if not content:
         raise HTTPException(
