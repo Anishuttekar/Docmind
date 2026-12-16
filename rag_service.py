@@ -1,5 +1,7 @@
 
 import os
+import logging
+
 from dotenv import load_dotenv
 
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -8,18 +10,43 @@ from langchain_core.prompts import ChatPromptTemplate
 from hybrid import hybrid_rerank_search
 
 
-# Load environment variables
+# ==========================================
+# 1. Initialize logging
+# ==========================================
+
+logging.basicConfig(level=logging.INFO)
+
+logger = logging.getLogger(__name__)
+
+
+# ==========================================
+# 2. Load environment variables
+# ==========================================
+
 load_dotenv()
 
+api_key = os.getenv("GEMINI_API_KEY")
 
-# Initialize Gemini LLM
+if not api_key:
+    raise ValueError("GEMINI_API_KEY not found in .env file")
+
+
+# ==========================================
+# 3. Initialize Gemini LLM
+# ==========================================
+
 llm = ChatGoogleGenerativeAI(
     model="gemini-3.5-flash-lite",
-    google_api_key=os.getenv("GEMINI_API_KEY")
+    google_api_key=api_key,
+    timeout=60,
+    max_retries=2
 )
 
 
-# Create prompt template
+# ==========================================
+# 4. Create prompt template
+# ==========================================
+
 prompt = ChatPromptTemplate.from_template("""
 You are DocuMind, a document question-answering assistant.
 
@@ -40,103 +67,134 @@ Provide a clear and concise answer.
 """)
 
 
-# 1. Ask a question about a specific document
-def ask_question(question: str, document_id: str = None):
+# ==========================================
+# 5. Helper function to extract answer
+# ==========================================
 
-    # Retrieve relevant chunks from the selected document
-    results = hybrid_rerank_search(
-        question,
-        retrieve_k=20,
-        top_n=5,
-        document_id=document_id
-    )
+def extract_answer(response):
 
-    # Handle empty retrieval results
-    if not results:
-        return {
-            "question": question,
-            "answer": "The information is not available in the document.",
-            "sources": []
-        }
+    if isinstance(response.content, str):
+        return response.content
 
-    # Combine retrieved text
-    context = "\n\n".join(
-        doc.page_content for doc in results
-    )
-
-    # Generate prompt
-    formatted_prompt = prompt.format(
-        context=context,
-        question=question
-    )
-
-    # Generate complete answer
-    response = llm.invoke(formatted_prompt)
-
-    # Extract answer text
     if isinstance(response.content, list):
 
-        answer = "\n".join(
+        return "\n".join(
             block["text"]
             for block in response.content
             if isinstance(block, dict)
             and block.get("type") == "text"
         )
 
-    else:
-        answer = str(response.content)
-
-    # Collect source pages
-    source_pages = sorted(set(
-        doc.metadata.get("page_label")
-        for doc in results
-        if doc.metadata.get("page_label") is not None
-    ))
-
-    # Return structured response
-    return {
-        "question": question,
-        "answer": answer,
-        "sources": [f"Page {page}" for page in source_pages]
-    }
+    return str(response.content)
 
 
-# 2. Stream an answer about a specific document
+# ==========================================
+# 6. Ask a question about a document
+# ==========================================
+
+def ask_question(question: str, document_id: str = None):
+
+    try:
+
+        # Retrieve relevant chunks
+        results = hybrid_rerank_search(
+            question,
+            retrieve_k=20,
+            top_n=5,
+            document_id=document_id
+        )
+
+        if not results:
+            return {
+                "question": question,
+                "answer": "The information is not available in the document.",
+                "sources": []
+            }
+
+        # Combine retrieved text
+        context = "\n\n".join(
+            doc.page_content for doc in results
+        )
+
+        formatted_prompt = prompt.format(
+            context=context,
+            question=question
+        )
+
+        # Generate answer
+        response = llm.invoke(formatted_prompt)
+
+        answer = extract_answer(response)
+
+        # Collect source pages
+        source_pages = sorted(set(
+            doc.metadata.get("page_label")
+            for doc in results
+            if doc.metadata.get("page_label") is not None
+        ))
+
+        return {
+            "question": question,
+            "answer": answer,
+            "sources": [
+                f"Page {page}" for page in source_pages
+            ]
+        }
+
+    except Exception:
+        logger.exception("Error while generating document answer")
+
+        raise RuntimeError(
+            "Unable to generate an answer. Please try again later."
+        )
+
+
+# ==========================================
+# 7. Stream an answer about a document
+# ==========================================
+
 def stream_question(question: str, document_id: str = None):
 
-    # Retrieve relevant chunks from the selected document
-    results = hybrid_rerank_search(
-        question,
-        retrieve_k=20,
-        top_n=5,
-        document_id=document_id
-    )
+    try:
 
-    # Handle empty retrieval results
-    if not results:
-        yield "The information is not available in the document."
-        return
+        # Retrieve relevant chunks
+        results = hybrid_rerank_search(
+            question,
+            retrieve_k=20,
+            top_n=5,
+            document_id=document_id
+        )
 
-    # Combine retrieved text
-    context = "\n\n".join(
-        doc.page_content for doc in results
-    )
+        if not results:
+            yield "The information is not available in the document."
+            return
 
-    # Generate prompt
-    formatted_prompt = prompt.format(
-        context=context,
-        question=question
-    )
+        # Combine retrieved text
+        context = "\n\n".join(
+            doc.page_content for doc in results
+        )
 
-    # Stream answer from Gemini
-    for chunk in llm.stream(formatted_prompt):
+        formatted_prompt = prompt.format(
+            context=context,
+            question=question
+        )
 
-        if isinstance(chunk.content, str):
-            yield chunk.content
+        # Stream answer from Gemini
+        for chunk in llm.stream(formatted_prompt):
 
-        elif isinstance(chunk.content, list):
+            if isinstance(chunk.content, str):
+                yield chunk.content
 
-            for block in chunk.content:
+            elif isinstance(chunk.content, list):
 
-                if isinstance(block, dict) and block.get("type") == "text":
-                    yield block["text"]
+                for block in chunk.content:
+
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        yield block["text"]
+
+    except Exception:
+        logger.exception("Error while streaming document answer")
+
+        raise RuntimeError(
+            "Unable to stream the answer. Please try again later."
+        )
