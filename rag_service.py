@@ -68,7 +68,7 @@ def ask_question(question: str):
         question=question
     )
 
-    # 5. Generate answer
+    # 5. Generate complete answer
     response = llm.invoke(formatted_prompt)
 
     # 6. Extract answer text
@@ -97,3 +97,40 @@ def ask_question(question: str):
         "answer": answer,
         "sources": [f"Page {page}" for page in source_pages]
     }
+
+
+def stream_question(question: str):
+
+    # 1. Retrieve relevant chunks using hybrid search and reranking
+    results = hybrid_rerank_search(
+        question,
+        retrieve_k=20,
+        top_n=5
+    )
+
+    # 2. Handle empty retrieval results
+    if not results:
+        yield "The information is not available in the document."
+        return
+
+    # 3. Combine retrieved text
+    context = "\n\n".join(
+        doc.page_content for doc in results
+    )
+
+    # 4. Generate prompt
+    formatted_prompt = prompt.format(
+        context=context,
+        question=question
+    )
+
+    # 5. Stream answer from Gemini
+    for chunk in llm.stream(formatted_prompt):
+
+        if isinstance(chunk.content, str):
+            yield chunk.content
+
+        elif isinstance(chunk.content, list):
+            for block in chunk.content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    yield block["text"]

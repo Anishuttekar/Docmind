@@ -1,8 +1,10 @@
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi.responses import StreamingResponse
 from pathlib import Path
 from pydantic import BaseModel
 import os
+import json
 
 from dotenv import load_dotenv
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -10,7 +12,7 @@ from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_chroma import Chroma
 
 from document_processor import process_pdf
-from rag_service import ask_question
+from rag_service import ask_question, stream_question
 
 
 # ==========================================
@@ -177,9 +179,7 @@ def ask_document(request: QuestionRequest):
         )
 
     try:
-        # Call the RAG service
         result = ask_question(request.question)
-
         return result
 
     except Exception as e:
@@ -187,3 +187,53 @@ def ask_document(request: QuestionRequest):
             status_code=500,
             detail=f"Error processing question: {str(e)}"
         )
+
+
+# ==========================================
+# 12. Streaming question-answering endpoint
+# ==========================================
+
+@app.post("/ask/stream")
+def ask_document_stream(request: QuestionRequest):
+
+    # Validate question
+    if not request.question.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Question cannot be empty"
+        )
+
+    def generate_stream():
+
+        try:
+            for chunk in stream_question(request.question):
+
+                # Send each generated chunk as an SSE event
+                event_data = json.dumps({
+                    "type": "token",
+                    "content": chunk
+                })
+
+                yield f"data: {event_data}\n\n"
+
+            # Signal that streaming is complete
+            yield 'data: {"type": "done"}\n\n'
+
+        except Exception as e:
+
+            error_data = json.dumps({
+                "type": "error",
+                "message": str(e)
+            })
+
+            yield f"data: {error_data}\n\n"
+
+    return StreamingResponse(
+        generate_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"
+        }
+    )
