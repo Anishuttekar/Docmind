@@ -34,7 +34,6 @@ app = FastAPI(
 UPLOAD_DIR = Path("uploads")
 UPLOAD_DIR.mkdir(exist_ok=True)
 
-# Maximum PDF upload size: 10 MB
 MAX_FILE_SIZE = 10 * 1024 * 1024
 
 
@@ -120,21 +119,18 @@ def health_check():
 @app.get("/documents")
 def list_documents():
 
-    # Retrieve all document metadata from ChromaDB
     data = vectorstore.get(
         include=["metadatas"]
     )
 
     metadatas = data["metadatas"]
 
-    # Group chunks by document ID
     documents = {}
 
     for metadata in metadatas:
 
         document_id = metadata.get("file_hash")
 
-        # Skip old chunks without a document ID
         if not document_id:
             continue
 
@@ -161,51 +157,92 @@ def list_documents():
 
 
 # ==========================================
-# 10. PDF upload endpoint
+# 11. Delete document endpoint
+# ==========================================
+
+@app.delete("/documents/{document_id}")
+def delete_document(document_id: str):
+
+    # Find chunks belonging to this document
+    existing_documents = vectorstore.get(
+        where={"file_hash": document_id},
+        include=["metadatas"]
+    )
+
+    chunk_ids = existing_documents["ids"]
+    metadatas = existing_documents["metadatas"]
+
+    # Check whether document exists
+    if not chunk_ids:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    # Get the original filename
+    filename = metadatas[0].get("filename")
+
+    # Delete only the selected document's chunks
+    vectorstore.delete(ids=chunk_ids)
+
+    # Locate and delete the uploaded PDF
+    deleted_file = False
+
+    if filename:
+        file_path = UPLOAD_DIR / Path(filename).name
+
+        if file_path.exists():
+            file_path.unlink()
+            deleted_file = True
+
+    return {
+        "message": "Document deleted successfully",
+        "document_id": document_id,
+        "deleted_chunks": len(chunk_ids),
+        "file_deleted": deleted_file
+    }
+
+
+# ==========================================
+# 12. PDF upload endpoint
 # ==========================================
 
 @app.post("/upload")
 async def upload_pdf(file: UploadFile = File(...)):
 
-    # Validate PDF filename
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
             status_code=400,
             detail="Only PDF files are allowed"
         )
 
-    file_path = UPLOAD_DIR / Path(file.filename).name
-
     content = await file.read()
 
-    # Check uploaded file size
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=413,
             detail="File size exceeds the 10 MB limit."
         )
 
-    # Check empty file
     if not content:
         raise HTTPException(
             status_code=400,
             detail="Uploaded file is empty"
         )
 
-    # Check actual PDF file signature
     if not content.startswith(b"%PDF-"):
         raise HTTPException(
             status_code=400,
             detail="Invalid PDF file. Please upload a valid PDF."
         )
 
-    # Calculate SHA-256 hash of uploaded PDF
+    # Calculate SHA-256 document ID
     file_hash = hashlib.sha256(content).hexdigest()
 
-    # Check whether this PDF already exists in ChromaDB
+    # Check duplicate document
     existing_documents = vectorstore.get(
         where={"file_hash": file_hash},
-        include=["metadatas"],
+        include=["metadatas"]
     )
 
     if existing_documents["ids"]:
@@ -214,37 +251,48 @@ async def upload_pdf(file: UploadFile = File(...)):
             detail="This PDF has already been uploaded."
         )
 
+    # Use a unique filename based on document ID
+    safe_filename = f"{file_hash}.pdf"
+    file_path = UPLOAD_DIR / safe_filename
+
     file_path.write_bytes(content)
 
-    # Extract text using document processor
-    documents = process_pdf(str(file_path))
+    try:
 
-    if not documents:
-        raise HTTPException(
-            status_code=400,
-            detail="No readable content found in PDF"
-        )
+        # Extract PDF content
+        documents = process_pdf(str(file_path))
 
-    # Split extracted text into chunks
-    chunks = text_splitter.split_documents(documents)
+        if not documents:
+            raise HTTPException(
+                status_code=400,
+                detail="No readable content found in PDF"
+            )
 
-    if not chunks:
-        raise HTTPException(
-            status_code=400,
-            detail="No text chunks generated from PDF"
-        )
+        # Split into chunks
+        chunks = text_splitter.split_documents(documents)
 
-    # Add metadata to every chunk
-    for chunk in chunks:
-        chunk.metadata["file_hash"] = file_hash
-        chunk.metadata["filename"] = file_path.name
+        if not chunks:
+            raise HTTPException(
+                status_code=400,
+                detail="No text chunks generated from PDF"
+            )
 
-    # Store chunks in ChromaDB
-    vectorstore.add_documents(chunks)
+        # Add metadata
+        for chunk in chunks:
+            chunk.metadata["file_hash"] = file_hash
+            chunk.metadata["filename"] = file.filename
+
+        # Store in ChromaDB
+        vectorstore.add_documents(chunks)
+
+    except Exception:
+        if file_path.exists():
+            file_path.unlink()
+        raise
 
     return {
         "message": "PDF processed and stored successfully!",
-        "filename": file_path.name,
+        "filename": file.filename,
         "document_id": file_hash,
         "total_pages": len(documents),
         "total_chunks": len(chunks)
@@ -252,13 +300,12 @@ async def upload_pdf(file: UploadFile = File(...)):
 
 
 # ==========================================
-# 11. Question-answering endpoint
+# 13. Question-answering endpoint
 # ==========================================
 
 @app.post("/ask")
 def ask_document(request: QuestionRequest):
 
-    # Validate question
     if not request.question.strip():
         raise HTTPException(
             status_code=400,
@@ -266,6 +313,7 @@ def ask_document(request: QuestionRequest):
         )
 
     try:
+
         result = ask_question(
             request.question,
             document_id=request.document_id
@@ -281,13 +329,12 @@ def ask_document(request: QuestionRequest):
 
 
 # ==========================================
-# 12. Streaming question-answering endpoint
+# 14. Streaming question-answering endpoint
 # ==========================================
 
 @app.post("/ask/stream")
 def ask_document_stream(request: QuestionRequest):
 
-    # Validate question
     if not request.question.strip():
         raise HTTPException(
             status_code=400,
@@ -297,12 +344,12 @@ def ask_document_stream(request: QuestionRequest):
     def generate_stream():
 
         try:
+
             for chunk in stream_question(
                 request.question,
                 document_id=request.document_id
             ):
 
-                # Send each generated chunk as an SSE event
                 event_data = json.dumps({
                     "type": "token",
                     "content": chunk
@@ -310,7 +357,6 @@ def ask_document_stream(request: QuestionRequest):
 
                 yield f"data: {event_data}\n\n"
 
-            # Signal that streaming is complete
             yield 'data: {"type": "done"}\n\n'
 
         except Exception as e:
