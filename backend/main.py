@@ -196,14 +196,14 @@ def delete_document(document_id: str):
             detail="Document not found"
         )
 
-    # Get the actual stored filename
+    # Get actual stored filename
     stored_filename = metadatas[0].get("stored_filename")
 
     # Backward compatibility for older documents
     if not stored_filename:
         stored_filename = metadatas[0].get("filename")
 
-    # Delete document chunks from ChromaDB
+    # Delete chunks from ChromaDB
     vectorstore.delete(ids=chunk_ids)
 
     # Delete physical PDF file
@@ -233,26 +233,31 @@ def delete_document(document_id: str):
 @app.post("/upload")
 async def upload_pdf(file: UploadFile = File(...)):
 
+    # Validate filename
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
             status_code=400,
             detail="Only PDF files are allowed"
         )
 
+    # Read uploaded file
     content = await file.read()
 
+    # Validate file size
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=413,
             detail="File size exceeds the 10 MB limit."
         )
 
+    # Validate empty file
     if not content:
         raise HTTPException(
             status_code=400,
             detail="Uploaded file is empty"
         )
 
+    # Validate PDF signature
     if not content.startswith(b"%PDF-"):
         raise HTTPException(
             status_code=400,
@@ -262,7 +267,7 @@ async def upload_pdf(file: UploadFile = File(...)):
     # Generate SHA-256 document ID
     file_hash = hashlib.sha256(content).hexdigest()
 
-    # Prevent duplicate uploads
+    # Check duplicate uploads
     existing_documents = vectorstore.get(
         where={"file_hash": file_hash},
         include=["metadatas"]
@@ -274,7 +279,7 @@ async def upload_pdf(file: UploadFile = File(...)):
             detail="This PDF has already been uploaded."
         )
 
-    # Store PDF using hash-based filename
+    # Save PDF using hash-based filename
     safe_filename = f"{file_hash}.pdf"
     file_path = UPLOAD_DIR / safe_filename
 
@@ -291,7 +296,7 @@ async def upload_pdf(file: UploadFile = File(...)):
                 detail="No readable content found in PDF"
             )
 
-        # Split extracted text into chunks
+        # Split documents into chunks
         chunks = text_splitter.split_documents(documents)
 
         if not chunks:
@@ -300,20 +305,66 @@ async def upload_pdf(file: UploadFile = File(...)):
                 detail="No text chunks generated from PDF"
             )
 
-        # Attach document metadata
+        # Attach metadata to every chunk
         for chunk in chunks:
+
             chunk.metadata["file_hash"] = file_hash
             chunk.metadata["filename"] = file.filename
             chunk.metadata["stored_filename"] = safe_filename
 
-        # Store chunks in ChromaDB
-        vectorstore.add_documents(chunks)
+        # Generate unique, predictable chunk IDs
+        chunk_ids = [
+            f"{file_hash}_{index}"
+            for index in range(len(chunks))
+        ]
+
+        # Insert chunks into ChromaDB
+        vectorstore.add_documents(
+            documents=chunks,
+            ids=chunk_ids
+        )
 
     except Exception:
-        if file_path.exists():
-            file_path.unlink()
+
+        # ======================================
+        # ROLLBACK: Remove partially stored data
+        # ======================================
+
+        try:
+
+            vectorstore.delete(
+                where={"file_hash": file_hash}
+            )
+
+            print("ChromaDB rollback completed.")
+
+        except Exception as cleanup_error:
+
+            print(
+                "ChromaDB rollback failed:",
+                cleanup_error
+            )
+
+        # ======================================
+        # Remove uploaded PDF
+        # ======================================
+
+        try:
+
+            if file_path.exists():
+                file_path.unlink()
+
+        except OSError as cleanup_error:
+
+            print(
+                "PDF cleanup failed:",
+                cleanup_error
+            )
+
+        # Preserve original exception
         raise
 
+    # Successful upload response
     return {
         "message": "PDF processed and stored successfully!",
         "filename": file.filename,
@@ -346,6 +397,7 @@ def ask_document(request: QuestionRequest):
         return result
 
     except Exception:
+
         raise HTTPException(
             status_code=500,
             detail="Error processing question. Please try again later."
