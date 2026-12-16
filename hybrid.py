@@ -9,11 +9,14 @@ from langchain_core.documents import Document
 from sentence_transformers import CrossEncoder
 
 
+# Load environment variables
 load_dotenv()
 
 
 # 1. Initialize the reranker model
-reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+reranker = CrossEncoder(
+    "cross-encoder/ms-marco-MiniLM-L-6-v2"
+)
 
 
 # 2. Initialize Gemini embeddings
@@ -23,7 +26,7 @@ embeddings = GoogleGenerativeAIEmbeddings(
 )
 
 
-# 3. Load existing ChromaDB collection
+# 3. Initialize ChromaDB
 vectorstore = Chroma(
     collection_name="documind_resume",
     embedding_function=embeddings,
@@ -31,34 +34,42 @@ vectorstore = Chroma(
 )
 
 
-# 4. Retrieve all stored document chunks
-data = vectorstore.get(include=["documents", "metadatas"])
+# 4. Retrieve documents dynamically
+def get_documents(document_id=None):
 
-documents = data["documents"]
-metadatas = data["metadatas"]
+    if document_id:
+        data = vectorstore.get(
+            where={"file_hash": document_id},
+            include=["documents", "metadatas"]
+        )
+    else:
+        data = vectorstore.get(
+            include=["documents", "metadatas"]
+        )
+
+    documents = data["documents"]
+    metadatas = data["metadatas"]
+
+    all_docs = [
+        Document(
+            page_content=documents[i],
+            metadata=metadatas[i]
+        )
+        for i in range(len(documents))
+    ]
+
+    return all_docs
 
 
-# 5. Convert chunks into LangChain Documents
-all_docs = [
-    Document(
-        page_content=documents[i],
-        metadata=metadatas[i]
-    )
-    for i in range(len(documents))
-]
+# 5. Vector Search
+def vector_search(query, k=3, document_id=None):
 
-
-# 6. Build BM25 index
-tokenized_documents = [
-    doc.page_content.lower().split()
-    for doc in all_docs
-]
-
-bm25 = BM25Okapi(tokenized_documents)
-
-
-# 7. Vector Search
-def vector_search(query, k=3):
+    if document_id:
+        return vectorstore.similarity_search(
+            query,
+            k=k,
+            filter={"file_hash": document_id}
+        )
 
     return vectorstore.similarity_search(
         query,
@@ -66,8 +77,21 @@ def vector_search(query, k=3):
     )
 
 
-# 8. BM25 Search
-def bm25_search(query, k=3):
+# 6. BM25 Search
+def bm25_search(query, k=3, document_id=None):
+
+    # Retrieve only selected document chunks
+    all_docs = get_documents(document_id)
+
+    if not all_docs:
+        return []
+
+    tokenized_documents = [
+        doc.page_content.lower().split()
+        for doc in all_docs
+    ]
+
+    bm25 = BM25Okapi(tokenized_documents)
 
     tokenized_query = query.lower().split()
 
@@ -81,12 +105,13 @@ def bm25_search(query, k=3):
     ]
 
 
-# 9. Reciprocal Rank Fusion
+# 7. Reciprocal Rank Fusion
 def reciprocal_rank_fusion(rankings, k=60):
 
     scores = {}
 
     for ranking in rankings:
+
         for rank, doc in enumerate(ranking, start=1):
 
             doc_id = doc.page_content
@@ -105,14 +130,26 @@ def reciprocal_rank_fusion(rankings, k=60):
         reverse=True
     )
 
-    return [item["document"] for item in fused_results]
+    return [
+        item["document"]
+        for item in fused_results
+    ]
 
 
-# 10. Hybrid Search
-def hybrid_search(query, k=3):
+# 8. Hybrid Search
+def hybrid_search(query, k=3, document_id=None):
 
-    vector_results = vector_search(query, k)
-    bm25_results = bm25_search(query, k)
+    vector_results = vector_search(
+        query,
+        k=k,
+        document_id=document_id
+    )
+
+    bm25_results = bm25_search(
+        query,
+        k=k,
+        document_id=document_id
+    )
 
     fused_results = reciprocal_rank_fusion(
         [vector_results, bm25_results]
@@ -121,7 +158,7 @@ def hybrid_search(query, k=3):
     return fused_results[:k]
 
 
-# 11. Reranking
+# 9. Reranking
 def rerank_documents(query, documents, top_n=5):
 
     if not documents:
@@ -146,13 +183,20 @@ def rerank_documents(query, documents, top_n=5):
     ]
 
 
-# 12. Hybrid Search + Reranking
-def hybrid_rerank_search(query, retrieve_k=20, top_n=5):
+# 10. Hybrid Search + Reranking
+def hybrid_rerank_search(
+    query,
+    retrieve_k=20,
+    top_n=5,
+    document_id=None
+):
 
-    # Retrieve candidates using hybrid search
-    candidates = hybrid_search(query, k=retrieve_k)
+    candidates = hybrid_search(
+        query,
+        k=retrieve_k,
+        document_id=document_id
+    )
 
-    # Rerank retrieved candidates
     ranked_documents = rerank_documents(
         query,
         candidates,
@@ -162,23 +206,33 @@ def hybrid_rerank_search(query, retrieve_k=20, top_n=5):
     return ranked_documents
 
 
-# 13. Test Hybrid Search + Reranking
+# 11. Test Document-Specific Hybrid Search
 if __name__ == "__main__":
 
     query = "How does Raseed process financial transaction data?"
 
+    # SHA-256 hash of the uploaded resume
+    document_id = (
+        "3c0193dc2347f3ca26a2a177f55c3316"
+        "d6921a773ced56aa05ce6d1d60bf9d6e"
+    )
+
     reranked_results = hybrid_rerank_search(
         query,
         retrieve_k=20,
-        top_n=5
+        top_n=5,
+        document_id=document_id
     )
 
-    print("\n========== HYBRID + RERANKING RESULTS ==========")
+    print("\n========== FILTERED HYBRID RESULTS ==========")
+
+    print("Document ID:", document_id)
 
     for rank, doc in enumerate(reranked_results, start=1):
 
         print(f"\nRank: {rank}")
         print("Page:", doc.metadata.get("page_label"))
+        print("File hash:", doc.metadata.get("file_hash"))
         print("Content:", doc.page_content[:300])
 
-    print("\n================================================")
+    print("\n=============================================")

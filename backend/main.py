@@ -87,6 +87,7 @@ text_splitter = RecursiveCharacterTextSplitter(
 
 class QuestionRequest(BaseModel):
     question: str
+    document_id: str | None = None
 
 
 # ==========================================
@@ -126,7 +127,6 @@ async def upload_pdf(file: UploadFile = File(...)):
             detail="Only PDF files are allowed"
         )
 
-    # Save uploaded PDF
     file_path = UPLOAD_DIR / Path(file.filename).name
 
     content = await file.read()
@@ -138,17 +138,18 @@ async def upload_pdf(file: UploadFile = File(...)):
             detail="File size exceeds the 10 MB limit."
         )
 
+    # Check empty file
+    if not content:
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file is empty"
+        )
+
     # Check actual PDF file signature
     if not content.startswith(b"%PDF-"):
         raise HTTPException(
             status_code=400,
             detail="Invalid PDF file. Please upload a valid PDF."
-        )
-
-    if not content:
-        raise HTTPException(
-            status_code=400,
-            detail="Uploaded file is empty"
         )
 
     # Calculate SHA-256 hash of uploaded PDF
@@ -180,15 +181,16 @@ async def upload_pdf(file: UploadFile = File(...)):
     # Split extracted text into chunks
     chunks = text_splitter.split_documents(documents)
 
-    # Add file hash to every chunk's metadata
-    for chunk in chunks:
-        chunk.metadata["file_hash"] = file_hash
-
     if not chunks:
         raise HTTPException(
             status_code=400,
             detail="No text chunks generated from PDF"
         )
+
+    # Add metadata to every chunk
+    for chunk in chunks:
+        chunk.metadata["file_hash"] = file_hash
+        chunk.metadata["filename"] = file_path.name
 
     # Store chunks in ChromaDB
     vectorstore.add_documents(chunks)
@@ -196,6 +198,7 @@ async def upload_pdf(file: UploadFile = File(...)):
     return {
         "message": "PDF processed and stored successfully!",
         "filename": file_path.name,
+        "document_id": file_hash,
         "total_pages": len(documents),
         "total_chunks": len(chunks)
     }
@@ -216,7 +219,11 @@ def ask_document(request: QuestionRequest):
         )
 
     try:
-        result = ask_question(request.question)
+        result = ask_question(
+            request.question,
+            document_id=request.document_id
+        )
+
         return result
 
     except Exception as e:
@@ -243,7 +250,10 @@ def ask_document_stream(request: QuestionRequest):
     def generate_stream():
 
         try:
-            for chunk in stream_question(request.question):
+            for chunk in stream_question(
+                request.question,
+                document_id=request.document_id
+            ):
 
                 # Send each generated chunk as an SSE event
                 event_data = json.dumps({

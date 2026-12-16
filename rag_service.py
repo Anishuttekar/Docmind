@@ -40,16 +40,18 @@ Provide a clear and concise answer.
 """)
 
 
-def ask_question(question: str):
+# 1. Ask a question about a specific document
+def ask_question(question: str, document_id: str = None):
 
-    # 1. Retrieve relevant chunks using hybrid search and reranking
+    # Retrieve relevant chunks from the selected document
     results = hybrid_rerank_search(
         question,
         retrieve_k=20,
-        top_n=5
+        top_n=5,
+        document_id=document_id
     )
 
-    # 2. Handle empty retrieval results
+    # Handle empty retrieval results
     if not results:
         return {
             "question": question,
@@ -57,21 +59,21 @@ def ask_question(question: str):
             "sources": []
         }
 
-    # 3. Combine retrieved text
+    # Combine retrieved text
     context = "\n\n".join(
         doc.page_content for doc in results
     )
 
-    # 4. Generate prompt
+    # Generate prompt
     formatted_prompt = prompt.format(
         context=context,
         question=question
     )
 
-    # 5. Generate complete answer
+    # Generate complete answer
     response = llm.invoke(formatted_prompt)
 
-    # 6. Extract answer text
+    # Extract answer text
     if isinstance(response.content, list):
 
         answer = "\n".join(
@@ -84,14 +86,14 @@ def ask_question(question: str):
     else:
         answer = str(response.content)
 
-    # 7. Collect source pages
+    # Collect source pages
     source_pages = sorted(set(
         doc.metadata.get("page_label")
         for doc in results
         if doc.metadata.get("page_label") is not None
     ))
 
-    # 8. Return structured response
+    # Return structured response
     return {
         "question": question,
         "answer": answer,
@@ -99,38 +101,42 @@ def ask_question(question: str):
     }
 
 
-def stream_question(question: str):
+# 2. Stream an answer about a specific document
+def stream_question(question: str, document_id: str = None):
 
-    # 1. Retrieve relevant chunks using hybrid search and reranking
+    # Retrieve relevant chunks from the selected document
     results = hybrid_rerank_search(
         question,
         retrieve_k=20,
-        top_n=5
+        top_n=5,
+        document_id=document_id
     )
 
-    # 2. Handle empty retrieval results
+    # Handle empty retrieval results
     if not results:
         yield "The information is not available in the document."
         return
 
-    # 3. Combine retrieved text
+    # Combine retrieved text
     context = "\n\n".join(
         doc.page_content for doc in results
     )
 
-    # 4. Generate prompt
+    # Generate prompt
     formatted_prompt = prompt.format(
         context=context,
         question=question
     )
 
-    # 5. Stream answer from Gemini
+    # Stream answer from Gemini
     for chunk in llm.stream(formatted_prompt):
 
         if isinstance(chunk.content, str):
             yield chunk.content
 
         elif isinstance(chunk.content, list):
+
             for block in chunk.content:
+
                 if isinstance(block, dict) and block.get("type") == "text":
                     yield block["text"]
