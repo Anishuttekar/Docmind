@@ -1,6 +1,8 @@
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+
 from pathlib import Path
 from pydantic import BaseModel
 import os
@@ -28,7 +30,23 @@ app = FastAPI(
 
 
 # ==========================================
-# 2. Global Exception Handler
+# 2. Configure CORS
+# ==========================================
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ==========================================
+# 3. Global Exception Handler
 # ==========================================
 
 @app.exception_handler(Exception)
@@ -36,6 +54,8 @@ async def global_exception_handler(
     request: Request,
     exc: Exception
 ):
+    print("Unexpected error:", repr(exc))
+
     return JSONResponse(
         status_code=500,
         content={
@@ -47,7 +67,7 @@ async def global_exception_handler(
 
 
 # ==========================================
-# 3. Create upload directory
+# 4. Create upload directory
 # ==========================================
 
 UPLOAD_DIR = Path("uploads")
@@ -57,7 +77,7 @@ MAX_FILE_SIZE = 10 * 1024 * 1024
 
 
 # ==========================================
-# 4. Load environment variables
+# 5. Load environment variables
 # ==========================================
 
 load_dotenv()
@@ -69,7 +89,7 @@ if not api_key:
 
 
 # ==========================================
-# 5. Initialize Gemini embeddings
+# 6. Initialize Gemini embeddings
 # ==========================================
 
 embeddings = GoogleGenerativeAIEmbeddings(
@@ -79,7 +99,7 @@ embeddings = GoogleGenerativeAIEmbeddings(
 
 
 # ==========================================
-# 6. Initialize ChromaDB
+# 7. Initialize ChromaDB
 # ==========================================
 
 vectorstore = Chroma(
@@ -90,7 +110,7 @@ vectorstore = Chroma(
 
 
 # ==========================================
-# 7. Initialize text splitter
+# 8. Initialize text splitter
 # ==========================================
 
 text_splitter = RecursiveCharacterTextSplitter(
@@ -100,7 +120,7 @@ text_splitter = RecursiveCharacterTextSplitter(
 
 
 # ==========================================
-# 8. Question request model
+# 9. Question request model
 # ==========================================
 
 class QuestionRequest(BaseModel):
@@ -109,7 +129,7 @@ class QuestionRequest(BaseModel):
 
 
 # ==========================================
-# 9. Home endpoint
+# 10. Home endpoint
 # ==========================================
 
 @app.get("/")
@@ -121,7 +141,7 @@ def home():
 
 
 # ==========================================
-# 10. Health check endpoint
+# 11. Health check endpoint
 # ==========================================
 
 @app.get("/health")
@@ -132,7 +152,7 @@ def health_check():
 
 
 # ==========================================
-# 11. List uploaded documents
+# 12. List uploaded documents
 # ==========================================
 
 @app.get("/documents")
@@ -176,7 +196,7 @@ def list_documents():
 
 
 # ==========================================
-# 12. Delete document endpoint
+# 13. Delete document endpoint
 # ==========================================
 
 @app.delete("/documents/{document_id}")
@@ -196,17 +216,13 @@ def delete_document(document_id: str):
             detail="Document not found"
         )
 
-    # Get actual stored filename
     stored_filename = metadatas[0].get("stored_filename")
 
-    # Backward compatibility for older documents
     if not stored_filename:
         stored_filename = metadatas[0].get("filename")
 
-    # Delete chunks from ChromaDB
     vectorstore.delete(ids=chunk_ids)
 
-    # Delete physical PDF file
     deleted_file = False
 
     if stored_filename:
@@ -227,47 +243,40 @@ def delete_document(document_id: str):
 
 
 # ==========================================
-# 13. PDF upload endpoint
+# 14. PDF upload endpoint
 # ==========================================
 
 @app.post("/upload")
 async def upload_pdf(file: UploadFile = File(...)):
 
-    # Validate filename
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
             status_code=400,
             detail="Only PDF files are allowed"
         )
 
-    # Read uploaded file
     content = await file.read()
 
-    # Validate file size
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=413,
             detail="File size exceeds the 10 MB limit."
         )
 
-    # Validate empty file
     if not content:
         raise HTTPException(
             status_code=400,
             detail="Uploaded file is empty"
         )
 
-    # Validate PDF signature
     if not content.startswith(b"%PDF-"):
         raise HTTPException(
             status_code=400,
             detail="Invalid PDF file. Please upload a valid PDF."
         )
 
-    # Generate SHA-256 document ID
     file_hash = hashlib.sha256(content).hexdigest()
 
-    # Check duplicate uploads
     existing_documents = vectorstore.get(
         where={"file_hash": file_hash},
         include=["metadatas"]
@@ -279,7 +288,6 @@ async def upload_pdf(file: UploadFile = File(...)):
             detail="This PDF has already been uploaded."
         )
 
-    # Save PDF using hash-based filename
     safe_filename = f"{file_hash}.pdf"
     file_path = UPLOAD_DIR / safe_filename
 
@@ -287,7 +295,6 @@ async def upload_pdf(file: UploadFile = File(...)):
 
     try:
 
-        # Extract PDF content
         documents = process_pdf(str(file_path))
 
         if not documents:
@@ -296,7 +303,6 @@ async def upload_pdf(file: UploadFile = File(...)):
                 detail="No readable content found in PDF"
             )
 
-        # Split documents into chunks
         chunks = text_splitter.split_documents(documents)
 
         if not chunks:
@@ -305,30 +311,23 @@ async def upload_pdf(file: UploadFile = File(...)):
                 detail="No text chunks generated from PDF"
             )
 
-        # Attach metadata to every chunk
         for chunk in chunks:
 
             chunk.metadata["file_hash"] = file_hash
             chunk.metadata["filename"] = file.filename
             chunk.metadata["stored_filename"] = safe_filename
 
-        # Generate unique, predictable chunk IDs
         chunk_ids = [
             f"{file_hash}_{index}"
             for index in range(len(chunks))
         ]
 
-        # Insert chunks into ChromaDB
         vectorstore.add_documents(
             documents=chunks,
             ids=chunk_ids
         )
 
     except Exception:
-
-        # ======================================
-        # ROLLBACK: Remove partially stored data
-        # ======================================
 
         try:
 
@@ -345,10 +344,6 @@ async def upload_pdf(file: UploadFile = File(...)):
                 cleanup_error
             )
 
-        # ======================================
-        # Remove uploaded PDF
-        # ======================================
-
         try:
 
             if file_path.exists():
@@ -361,10 +356,8 @@ async def upload_pdf(file: UploadFile = File(...)):
                 cleanup_error
             )
 
-        # Preserve original exception
         raise
 
-    # Successful upload response
     return {
         "message": "PDF processed and stored successfully!",
         "filename": file.filename,
@@ -375,7 +368,7 @@ async def upload_pdf(file: UploadFile = File(...)):
 
 
 # ==========================================
-# 14. Question-answering endpoint
+# 15. Question-answering endpoint
 # ==========================================
 
 @app.post("/ask")
@@ -396,7 +389,9 @@ def ask_document(request: QuestionRequest):
 
         return result
 
-    except Exception:
+    except Exception as exc:
+
+        print("Question answering error:", repr(exc))
 
         raise HTTPException(
             status_code=500,
@@ -405,7 +400,7 @@ def ask_document(request: QuestionRequest):
 
 
 # ==========================================
-# 15. Streaming question-answering endpoint
+# 16. Streaming question-answering endpoint
 # ==========================================
 
 @app.post("/ask/stream")
@@ -435,7 +430,9 @@ def ask_document_stream(request: QuestionRequest):
 
             yield 'data: {"type": "done"}\n\n'
 
-        except Exception:
+        except Exception as exc:
+
+            print("Streaming error:", repr(exc))
 
             error_data = json.dumps({
                 "type": "error",
