@@ -114,6 +114,53 @@ def health_check():
 
 
 # ==========================================
+# 10. List uploaded documents
+# ==========================================
+
+@app.get("/documents")
+def list_documents():
+
+    # Retrieve all document metadata from ChromaDB
+    data = vectorstore.get(
+        include=["metadatas"]
+    )
+
+    metadatas = data["metadatas"]
+
+    # Group chunks by document ID
+    documents = {}
+
+    for metadata in metadatas:
+
+        document_id = metadata.get("file_hash")
+
+        # Skip old chunks without a document ID
+        if not document_id:
+            continue
+
+        if document_id not in documents:
+
+            source = metadata.get("source", "")
+
+            filename = metadata.get(
+                "filename",
+                Path(source).name
+            )
+
+            documents[document_id] = {
+                "filename": filename,
+                "document_id": document_id,
+                "total_chunks": 0
+            }
+
+        documents[document_id]["total_chunks"] += 1
+
+    return {
+        "documents": list(documents.values())
+    }
+
+
+# ==========================================
 # 10. PDF upload endpoint
 # ==========================================
 
