@@ -1,5 +1,7 @@
 
 import os
+import re
+
 from dotenv import load_dotenv
 
 from rank_bm25 import BM25Okapi
@@ -77,7 +79,18 @@ def vector_search(query, k=3, document_id=None):
     )
 
 
-# 6. BM25 Search
+# 6. Improved text tokenization for BM25
+def tokenize_text(text):
+
+    tokens = re.findall(
+        r"\b[a-zA-Z0-9]+\b",
+        text.lower()
+    )
+
+    return tokens
+
+
+# 7. BM25 Search
 def bm25_search(query, k=3, document_id=None):
 
     # Retrieve only selected document chunks
@@ -86,26 +99,38 @@ def bm25_search(query, k=3, document_id=None):
     if not all_docs:
         return []
 
+    # Tokenize document chunks
     tokenized_documents = [
-        doc.page_content.lower().split()
+        tokenize_text(doc.page_content)
         for doc in all_docs
     ]
 
+    # Initialize BM25
     bm25 = BM25Okapi(tokenized_documents)
 
-    tokenized_query = query.lower().split()
+    # Tokenize search query
+    tokenized_query = tokenize_text(query)
 
+    if not tokenized_query:
+        return []
+
+    # Calculate relevance scores
     scores = bm25.get_scores(tokenized_query)
 
+    # Sort documents by relevance score
     top_indices = scores.argsort()[::-1][:k]
 
-    return [
+    # Return only documents with positive relevance scores
+    results = [
         all_docs[i]
         for i in top_indices
+        if scores[i] > 0
     ]
 
+    return results
 
-# 7. Reciprocal Rank Fusion
+
+# 8. Reciprocal Rank Fusion
 def reciprocal_rank_fusion(rankings, k=60):
 
     scores = {}
@@ -136,7 +161,7 @@ def reciprocal_rank_fusion(rankings, k=60):
     ]
 
 
-# 8. Hybrid Search
+# 9. Hybrid Search
 def hybrid_search(query, k=3, document_id=None):
 
     vector_results = vector_search(
@@ -158,7 +183,7 @@ def hybrid_search(query, k=3, document_id=None):
     return fused_results[:k]
 
 
-# 9. Reranking
+# 10. Reranking
 def rerank_documents(query, documents, top_n=5):
 
     if not documents:
@@ -183,7 +208,7 @@ def rerank_documents(query, documents, top_n=5):
     ]
 
 
-# 10. Hybrid Search + Reranking
+# 11. Hybrid Search + Reranking
 def hybrid_rerank_search(
     query,
     retrieve_k=20,
@@ -206,7 +231,7 @@ def hybrid_rerank_search(
     return ranked_documents
 
 
-# 11. Test Document-Specific Hybrid Search
+# 12. Test Document-Specific Hybrid Search
 if __name__ == "__main__":
 
     query = "How does Raseed process financial transaction data?"

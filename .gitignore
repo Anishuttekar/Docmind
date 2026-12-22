@@ -1,6 +1,34 @@
+# Environment variables and secrets
 .env
+.env.*
+!.env.example
+
+# Python
 venv/
+.venv/
 __pycache__/
 *.pyc
+*.pyo
+
+# Local databases and uploaded documents
 chroma_db/
 uploads/
+
+# Frontend dependencies and builds
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Local environment files
+frontend/.env
+frontend/.env.*
+
+# IDE settings
+.vscode/
+
+# Temporary test files
+test_document.pdf
+test_document.txt
+inspect_chroma_metadata.py
+inspect_evaluation_chunks.py
+waves.py

@@ -2,7 +2,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { DragEvent } from "react";
 import axios from "axios";
-import { ArrowRight, Plus, X, FileText } from "lucide-react";
+import {
+  ArrowRight,
+  Plus,
+  X,
+  LoaderCircle,
+  FileText,
+  Sparkles,
+  ShieldCheck,
+} from "lucide-react";
 
 import {
   getDocuments,
@@ -25,7 +33,6 @@ interface AnswerItem {
 function App() {
   const [question, setQuestion] = useState("");
   const [uploadedDocs, setUploadedDocs] = useState<UploadResponse[]>([]);
-  const [selectedDocumentId, setSelectedDocumentId] = useState("all");
   const [answers, setAnswers] = useState<AnswerItem[]>([]);
   const [toast, setToast] = useState("");
   const [isDragging, setIsDragging] = useState(false);
@@ -33,7 +40,7 @@ function App() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Load existing documents
+  // Load documents from the current backend session
   useEffect(() => {
     const loadDocuments = async () => {
       try {
@@ -41,14 +48,14 @@ function App() {
         setUploadedDocs(response.documents);
       } catch (error) {
         console.error("Document loading error:", error);
-        setToast("Could not load existing documents. Check your backend.");
+        setToast("Could not load documents. Check your backend.");
       }
     };
 
     void loadDocuments();
   }, []);
 
-  // Upload PDFs
+  // Upload PDF files
   const handleFiles = async (selectedFiles: FileList | File[]) => {
     const pdfFiles = Array.from(selectedFiles).filter(
       (file) =>
@@ -93,15 +100,15 @@ function App() {
         }
       }
 
-      setToast("Document list updated successfully.");
+      setToast("Document uploaded successfully.");
     } catch (error) {
       console.error("PDF upload error:", error);
 
       if (axios.isAxiosError(error)) {
         setToast(
           error.response?.data?.detail ||
-          error.message ||
-          "PDF upload failed."
+            error.message ||
+            "PDF upload failed."
         );
       } else {
         setToast("PDF upload failed. Please check your backend.");
@@ -111,7 +118,7 @@ function App() {
     }
   };
 
-  // Ask a question using the selected document(s)
+  // Ask across all uploaded documents
   const sendMessage = async () => {
     if (isLoading) return;
 
@@ -121,19 +128,7 @@ function App() {
     }
 
     if (uploadedDocs.length === 0) {
-      setToast("Please upload a PDF before asking a question.");
-      return;
-    }
-
-    const documentsToSearch =
-      selectedDocumentId === "all"
-        ? uploadedDocs
-        : uploadedDocs.filter(
-            (doc) => doc.document_id === selectedDocumentId
-          );
-
-    if (documentsToSearch.length === 0) {
-      setToast("Please select a valid document.");
+      setToast("Upload a PDF first using the + button.");
       return;
     }
 
@@ -144,7 +139,7 @@ function App() {
     try {
       const results: AnswerItem[] = [];
 
-      for (const document of documentsToSearch) {
+      for (const document of uploadedDocs) {
         setToast(`Searching ${document.filename}...`);
 
         const result = await askQuestion(
@@ -160,25 +155,25 @@ function App() {
 
       setAnswers(results);
       setQuestion("");
-      setToast("Your answer is ready.");
+      setToast("Answer ready.");
     } catch (error) {
       console.error("Question error:", error);
 
       if (axios.isAxiosError(error)) {
         setToast(
           error.response?.data?.detail ||
-          error.message ||
-          "Unable to get an answer."
+            error.message ||
+            "Unable to get an answer."
         );
       } else {
-        setToast("Something went wrong while answering your question.");
+        setToast("Something went wrong while answering.");
       }
     } finally {
       setIsLoading(false);
     }
   };
 
-  // Handle drag and drop
+  // Drag and drop PDF upload
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setIsDragging(false);
@@ -188,22 +183,9 @@ function App() {
     }
   };
 
-  // Remove document from current frontend list only
-  const removeDocument = (documentId: string) => {
-    setUploadedDocs((previous) =>
-      previous.filter((doc) => doc.document_id !== documentId)
-    );
-
-    if (selectedDocumentId === documentId) {
-      setSelectedDocumentId("all");
-    }
-
-    setAnswers([]);
-  };
-
   return (
     <div
-      className="app-shell"
+      className={`app-shell ${isDragging ? "is-dragging" : ""}`}
       onDragOver={(event) => {
         event.preventDefault();
         setIsDragging(true);
@@ -219,171 +201,177 @@ function App() {
       }}
       onDrop={handleDrop}
     >
-      <header className="brand">
-        <div className="orb" aria-hidden="true">
-          <span className="ring" />
-          <span className="ring" />
-          <span className="ring" />
-          <span className="orbit">
-            <span className="dot" />
-          </span>
-          <span className="core" />
-        </div>
+      {/* Ocean background */}
+      <div className="ocean-background" aria-hidden="true">
+        <video
+          className="ocean-video"
+          autoPlay
+          loop
+          muted
+          playsInline
+          preload="auto"
+        >
+          <source src="/ocean-waves.mp4" type="video/mp4" />
+        </video>
 
-        <div className="brand-word">
-          DocuM<span>i</span>nd
-        </div>
+        <div className="ocean-overlay" />
+      </div>
+
+      {/* Minimal top navigation */}
+      <header className="topbar">
+        <a className="brand" href="/" aria-label="DocuMind home">
+          <div className="brand-mark">
+            <span className="brand-mark-ring" />
+            <span className="brand-mark-core" />
+          </div>
+
+          <span className="brand-word">
+            DocuM<span>i</span>nd
+          </span>
+        </a>
       </header>
 
-      <main className="stage">
-        <h1 className="headline">
-          DocuM<span className="accent">i</span>nd
-        </h1>
+      {/* Main interface */}
+      <main className="main-content">
+        <section className="hero-section">
+          <h1 className="headline">
+            Docu<span>Mind</span>
+          </h1>
+        </section>
 
-        <p className="subtitle">
-          Upload a PDF or ask a question — DocuMind takes it from there.
-        </p>
+        {/* Main question and upload bar */}
+        <section className="workspace-composer">
+          <div className={`composer ${isDragging ? "dragging" : ""}`}>
+            <button
+              className="attach-button"
+              type="button"
+              title="Upload PDF"
+              aria-label="Upload PDF"
+              disabled={isLoading}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Plus size={23} />
+            </button>
 
-        <div className={`composer ${isDragging ? "dragging" : ""}`}>
-          <button
-            className="plus-btn"
-            type="button"
-            title="Upload PDF"
-            aria-label="Upload PDF"
-            disabled={isLoading}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Plus />
-          </button>
+            <input
+              className="question-input"
+              type="text"
+              placeholder="Ask anything about your documents..."
+              value={question}
+              disabled={isLoading}
+              onChange={(event) => setQuestion(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  void sendMessage();
+                }
+              }}
+            />
+
+            <button
+              className="send-button"
+              type="button"
+              title="Ask question"
+              aria-label="Ask question"
+              disabled={isLoading}
+              onClick={() => void sendMessage()}
+            >
+              {isLoading ? (
+                <LoaderCircle className="spin" size={21} />
+              ) : (
+                <ArrowRight size={22} />
+              )}
+            </button>
+          </div>
 
           <input
-            className="question-input"
-            type="text"
-            placeholder="Ask something about your documents..."
-            value={question}
-            disabled={isLoading}
-            onChange={(event) => setQuestion(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                void sendMessage();
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            multiple
+            hidden
+            onChange={(event) => {
+              if (event.target.files) {
+                void handleFiles(event.target.files);
               }
+
+              event.target.value = "";
             }}
           />
+        </section>
 
-          <button
-            className="send-btn"
-            type="button"
-            title="Ask question"
-            aria-label="Ask question"
-            disabled={isLoading}
-            onClick={() => void sendMessage()}
-          >
-            {isLoading ? "..." : <ArrowRight />}
-          </button>
-        </div>
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,application/pdf"
-          multiple
-          hidden
-          onChange={(event) => {
-            if (event.target.files) {
-              void handleFiles(event.target.files);
-            }
-
-            event.target.value = "";
-          }}
-        />
-
-        <p className="hint">
-          <kbd>Enter</kbd> to send &nbsp;·&nbsp; Drop PDF files anywhere
-        </p>
-
-        {/* Document selector */}
+        {/* Current session documents */}
         {uploadedDocs.length > 0 && (
-          <div className="document-selector">
-            <label htmlFor="document-select">
-              <FileText size={16} />
-              Ask about:
-            </label>
+          <section className="uploaded-documents">
+            <div className="uploaded-documents-heading">
+              <span>YOUR DOCUMENTS</span>
+              <span>{uploadedDocs.length} uploaded</span>
+            </div>
 
-            <select
-              id="document-select"
-              value={selectedDocumentId}
-              disabled={isLoading}
-              onChange={(event) => {
-                setSelectedDocumentId(event.target.value);
-                setAnswers([]);
-              }}
-            >
-              <option value="all">All documents</option>
-
+            <div className="uploaded-documents-list">
               {uploadedDocs.map((document) => (
-                <option
+                <div
+                  className="uploaded-document-item"
                   key={document.document_id}
-                  value={document.document_id}
                 >
-                  {document.filename}
-                </option>
+                  <FileText size={15} />
+
+                  <span className="uploaded-document-name">
+                    {document.filename}
+                  </span>
+
+                  <span className="uploaded-document-status">
+                    Available
+                  </span>
+                </div>
               ))}
-            </select>
-          </div>
-        )}
-
-        {/* Uploaded documents */}
-        {uploadedDocs.length > 0 && (
-          <section className="results-section">
-            <h2>Uploaded documents</h2>
-
-            {uploadedDocs.map((document) => (
-              <div
-                className="document-item"
-                key={document.document_id}
-              >
-                <FileText size={17} />
-
-                <span>{document.filename}</span>
-
-                <button
-                  type="button"
-                  title="Remove from current session"
-                  aria-label={`Remove ${document.filename}`}
-                  disabled={isLoading}
-                  onClick={() =>
-                    removeDocument(document.document_id)
-                  }
-                  style={{
-                    marginLeft: "auto",
-                    border: "none",
-                    background: "transparent",
-                    color: "inherit",
-                    cursor: "pointer",
-                  }}
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            ))}
+            </div>
           </section>
         )}
 
-        {/* Answers */}
-        {answers.length > 0 && (
-          <section className="results-section">
-            <h2>Answers</h2>
+        {/* Drag and drop feedback */}
+        {isDragging && (
+          <div className="drop-overlay">
+            <Plus size={38} />
+            <h2>Drop your PDFs here</h2>
+          </div>
+        )}
 
+        {/* Answers appear only after asking a question */}
+        {answers.length > 0 && (
+          <section className="answers-panel">
             {answers.map((item, index) => (
               <article className="answer-card" key={index}>
-                <h3>{item.filename}</h3>
+                <div className="answer-source-file">
+                  <FileText size={15} />
+                  <span>{item.filename}</span>
+                </div>
 
-                <p>{item.answer.answer}</p>
+                <div className="answer-content">
+                  <div className="answer-avatar">
+                    <Sparkles size={17} />
+                  </div>
+
+                  <div className="answer-text">
+                    <span className="answer-label">DOCUMIND</span>
+                    <p>{item.answer.answer}</p>
+                  </div>
+                </div>
 
                 {item.answer.sources.length > 0 && (
                   <div className="sources">
-                    <strong>Sources:</strong>{" "}
-                    {item.answer.sources.join(", ")}
+                    <div className="sources-heading">
+                      <ShieldCheck size={15} />
+                      <strong>SOURCES</strong>
+                    </div>
+
+                    <div className="source-tags">
+                      {item.answer.sources.map((source, sourceIndex) => (
+                        <span className="source-tag" key={sourceIndex}>
+                          <FileText size={12} />
+                          {source}
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 )}
               </article>
@@ -392,16 +380,18 @@ function App() {
         )}
       </main>
 
+      {/* Notifications */}
       {toast && (
         <div className="toast show" role="status">
-          {toast}
+          <span className="toast-indicator" />
+          <span>{toast}</span>
 
           <button
             type="button"
             onClick={() => setToast("")}
             aria-label="Close notification"
           >
-            ×
+            <X size={17} />
           </button>
         </div>
       )}

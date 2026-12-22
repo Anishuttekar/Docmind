@@ -109,6 +109,30 @@ vectorstore = Chroma(
 )
 
 
+
+# ==========================================
+# Clear previous session data on startup
+# ==========================================
+
+@app.on_event("startup")
+def clear_previous_session():
+
+    print("Clearing previous document session...")
+
+    # Delete all previously stored ChromaDB chunks
+    existing_data = vectorstore.get()
+    existing_ids = existing_data["ids"]
+
+    if existing_ids:
+        vectorstore.delete(ids=existing_ids)
+
+    # Delete previously uploaded PDF files
+    if UPLOAD_DIR.exists():
+        for pdf_file in UPLOAD_DIR.glob("*.pdf"):
+            pdf_file.unlink()
+
+    print("Previous session cleared successfully.")
+
 # ==========================================
 # 8. Initialize text splitter
 # ==========================================
